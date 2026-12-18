@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>手机实时画面连接</title>
+  <style>
+    *{box-sizing:border-box}body{margin:0;background:#f7f5f1;color:#24211d;font-family:Arial,"Microsoft YaHei",sans-serif;padding:20px}
+    main{max-width:640px;margin:0 auto;background:#fff;border-radius:16px;padding:22px;box-shadow:0 8px 30px #1b160f12}
+    h1{font-size:21px;margin:0 0 8px}.muted{color:#777;line-height:1.7;font-size:14px}video{width:100%;max-height:68vh;background:#111;border-radius:12px;margin-top:14px;object-fit:contain}
+    button{width:100%;margin-top:12px;padding:13px;border-radius:9px;border:0;background:#c8a33d;color:#17130b;font-size:16px;font-weight:bold}
+    button.secondary{background:#fff;border:1px solid #ddd;color:#333}button:disabled{opacity:.55}#status{margin-top:12px;font-size:14px;color:#725b22;line-height:1.6}
+  </style>
+</head>
+<body>
+<main>
+  <h1>手机实时画面</h1>
+  <div class="muted">连接电脑的包裹过带演示页面后，手机摄像头画面会实时传到电脑，由电脑端运行识别。此页面只传视频，不需要填写 AI API Key。</div>
+  <video id="phonePreview" autoplay muted playsinline></video>
+  <button id="startButton">开启手机摄像头并连接电脑</button>
+  <button class="secondary" id="stopButton" disabled>停止共享</button>
+  <div id="status">正在检查配对和登录状态…</div>
+</main>
+<script>
+(() => {
+  const room = new URLSearchParams(location.search).get('room');
+  const video = document.getElementById('phonePreview');
+  const startButton = document.getElementById('startButton');
+  const stopButton = document.getElementById('stopButton');
+  const status = document.getElementById('status');
+  let stream = null, pc = null, pollTimer = null, cursor = 0, active = false;
+  const PeerConnection = window.RTCPeerConnection || window.webkitRTCPeerConnection;
+  const csrf = () => decodeURIComponent((document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/)||[])[1]||'');
+  const endpoint = `/api/camera/rooms/${encodeURIComponent(room || '')}/signal/`;
+  const say = text => { status.textContent = text; };
+  async function post(type, payload={}) {
+    const response = await fetch(endpoint, {method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json','X-CSRFToken':csrf()}, body:JSON.stringify({role:'phone',type,payload})});
+    const data = await response.json().catch(()=>({}));
+    if (!response.ok) throw new Error(data.error || `连接请求失败 (${response.status})`);
+    return data;
+  }
+  function waitIceComplete(connection) {
+    if (connection.iceGatheringState === 'complete') return Promise.resolve();
+    return new Promise(resolve => {
+      const timer = setTimeout(done, 5000);
+      function done(){clearTimeout(timer);connection.removeEventListener('icegatheringstatechange',check);resolve();}
+      function check(){if(connection.iceGatheringState==='complete')done();}
+      connection.addEventListener('icegatheringstatechange',check);
+    });
+  }
+  async function poll() {
+    if (!active) return;
+    try {
+      const response = await fetch(`${endpoint}?role=phone&after=${cursor}`, {credentials:'same-origin'});
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || '电脑连接已失效');
+      for (const event of data.events || []) {
+        cursor = Math.max(cursor, event.id);
+        if (event.type === 'answer' && pc && !pc.currentRemoteDescription) {
+          await pc.setRemoteDescription(event.payload);
+          say('已连接电脑，正在传输实时画面。');
+        } else if (event.type === 'stop') {
+          stopSharing(false);
+          say('电脑已结束连接。');
+        }
+      }
+    } catch (error) { say(error.message); stopSharing(false); return; }
+    pollTimer = setTimeout(poll, 450);
+  }
+  function stopSharing(notify=true) {
+    active = false; clearTimeout(pollTimer);
+    if (notify) post('stop').catch(()=>{});
+    if (stream) stream.getTracks().forEach(track=>track.stop());
+    if (pc) pc.close();
+    stream = null; pc = null; video.srcObject = null;
+    startButton.disabled = false; stopButton.disabled = true;
+  }
+  startButton.addEventListener('click', async () => {
+    if (!room) { say('配对链接缺少编号，请回电脑重新生成连接链接。'); return; }
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+      say('浏览器未开放摄像头权限。请使用 HTTPS 链接打开此页面，并允许摄像头访问。'); return;
+    }
+    if (!PeerConnection) {
+      say('当前手机浏览器不支持实时视频连接（WebRTC）。请复制此配对链接，用新版 Chrome 打开；不要在微信、QQ 或其他应用的内置网页中打开。'); return;
+    }
+    startButton.disabled = true;
+    try {
+      await fetch('/api/auth/csrf/', {credentials:'same-origin'});
+      const me = await fetch('/api/auth/me/', {credentials:'same-origin'});
+      if (!me.ok) throw new Error('请先在手机浏览器登录系统，并确保与电脑使用同一账号。');
+      const pairing = await fetch(`/api/camera/rooms/${encodeURIComponent(room)}/signal/?role=phone&after=0`, {credentials:'same-origin'});
+      const pairingData = await pairing.json();
+      if (!pairing.ok) throw new Error(pairingData.error || '配对链接已过期，请回电脑重新生成。');
+      stream = await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}}});
+      video.srcObject = stream;
+      await video.play();
+      pc = new PeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});
+      stream.getTracks().forEach(track=>pc.addTrack(track,stream));
+      pc.onconnectionstatechange = () => { if(pc && ['failed','disconnected','closed'].includes(pc.connectionState)) say('视频连接中断，请重新连接。'); };
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      await waitIceComplete(pc);
+      await post('offer', pc.localDescription.toJSON());
+      active = true; stopButton.disabled = false;
+      say('已发起连接，请等待电脑端接收…');
+      poll();
+    } catch(error) { stopSharing(false); startButton.disabled=false; say(error.message || '连接失败，请检查网络和摄像头权限。'); }
+  });
+  stopButton.addEventListener('click',()=>{stopSharing(true);say('已停止共享手机画面。');});
+  window.addEventListener('pagehide',()=>stopSharing(true));
+  if (!room) say('此页面需要从电脑的“连接手机实时画面”按钮打开。');
+  else fetch('/api/auth/csrf/', {credentials:'same-origin'}).catch(()=>{});
+})();
+</script>
+</body>
+</html>

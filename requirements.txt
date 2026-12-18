@@ -1,0 +1,16 @@
+# ===================== CrossBorder AI 后端依赖 =====================
+# 核心依赖（必须）：Django Web 框架 + DRF 接口 + 图像基础库
+Django>=4.2,<7.0
+djangorestframework>=3.14
+pillow>=10.0
+numpy>=1.24
+opencv-python-headless>=4.8
+openpyxl>=3.1.2
+
+# ===================== 真实模型依赖（可选，装了自动启用） =====================
+# 目标检测：ultralytics YOLOv8（首次运行自动下载 yolov8n.pt 权重）
+ultralytics>=8.0
+
+# 面单 OCR：PaddleOCR（依赖 paddlepaddle，体积较大，按需安装）
+# paddlepaddle>=2.6
+# paddleocr>=2.7
